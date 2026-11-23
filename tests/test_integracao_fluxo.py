@@ -337,7 +337,7 @@ def test_sem_sensor_de_slot_led_do_estoque_e_devolucao_por_tempo(tmp_path):
     coord.tick()
     assert "abra_gaveta" in _chaves(pub)
     # O slot vem do estoque (nome igual, sem diferenciar maiúsculas).
-    assert ponte.leds[-1] == (7, "on")
+    assert ponte.leds[-1] == (7, "pisca")
     assert db.ocorrencia_ativa()["slot"] == 7
 
     ponte.simular({"e": "gaveta_aberta"})
@@ -345,7 +345,7 @@ def test_sem_sensor_de_slot_led_do_estoque_e_devolucao_por_tempo(tmp_path):
     coord.entrada_ui(comando_liberar_proximo())
     coord.tick()
     assert "devolva_slot" in _chaves(pub)
-    assert ponte.leds[-1] == (7, "on")
+    assert ponte.leds[-1] == (7, "pisca")
 
     ponte.simular({"e": "gaveta_fechada"})
     relogio.avancar(seconds=30)

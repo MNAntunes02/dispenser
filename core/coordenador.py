@@ -575,7 +575,7 @@ class Coordenador:
                 "registro_slot_escolhido", detalhe=f"slot:{slot}"
             )
             # Mostra ao usuário em qual slot pôr a cartela (só esse LED).
-            self._ponte.acender_led(slot, "on")
+            self._ponte.acender_led(slot, "pisca")
             return True
 
     def _confirmar_registro(self, registro_id: str) -> bool:
@@ -1050,7 +1050,7 @@ class Coordenador:
                 # LED por vez, então "todos" não é uma alternativa.
                 self._db.registrar_log("led_sem_slot", occ_id)
             else:
-                self._ponte.acender_led(int(slot), dados.get("estado", "on"))
+                self._ponte.acender_led(int(slot), dados.get("estado", "pisca"))
         elif acao.tipo == "apagar_led":
             slot = dados.get("slot")
             self._ponte.acender_led(-1 if slot is None else int(slot), "off")

@@ -92,7 +92,7 @@ def processar(
         if evento == "horario_chegou":
             return Fase.ALARME, [
                 Acao("buzzer", {"padrao": "dose"}),
-                Acao("led", {"slot": ctx.slot, "estado": "on"}),
+                Acao("led", {"slot": ctx.slot, "estado": "pisca"}),
                 Acao("tela", {"chave": "abra_gaveta"}),
             ], tent
         if evento == "gaveta_aberta":
@@ -126,7 +126,7 @@ def processar(
             slot = ctx.slot_retorno if ctx.slot_retorno is not None else ctx.slot
             return Fase.AGUARDANDO_RETORNO, [
                 Acao("registrar", {"tipo": "dose_tomada"}),
-                Acao("led", {"slot": slot, "estado": "on"}),
+                Acao("led", {"slot": slot, "estado": "pisca"}),
                 Acao("tela", {"chave": "devolva_slot", "slot": slot}),
             ], tent
         # `slot_ausente` só identifica o slot de devolução; o coordenador
@@ -144,7 +144,7 @@ def processar(
         if fase == Fase.AGUARDANDO_RETORNO and evento == "timeout_retorno":
             return Fase.RETORNO_PENDENTE, [
                 Acao("buzzer", {"padrao": "retorno"}),
-                Acao("led", {"slot": slot, "estado": "on"}),
+                Acao("led", {"slot": slot, "estado": "pisca"}),
                 Acao("tela", {"chave": "aviso_retorno", "slot": slot}),
             ], tent
         if fase == Fase.RETORNO_PENDENTE and evento == "limite_retorno_excedido":

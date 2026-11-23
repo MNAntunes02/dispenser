@@ -28,7 +28,7 @@ def test_fluxo_feliz_completo():
     assert fase == Fase.ALARME
     assert tent == 0
     assert _acao(acoes, "buzzer").dados == {"padrao": "dose"}
-    assert _acao(acoes, "led").dados == {"slot": None, "estado": "on"}
+    assert _acao(acoes, "led").dados == {"slot": None, "estado": "pisca"}
     assert _acao(acoes, "tela").dados["chave"] == "abra_gaveta"
 
     fase, acoes, tent = processar(fase, _ctx(slot=2), cfg, "gaveta_aberta")
@@ -48,7 +48,7 @@ def test_fluxo_feliz_completo():
     )
     assert fase == Fase.AGUARDANDO_RETORNO
     assert _acao(acoes, "registrar").dados == {"tipo": "dose_tomada"}
-    assert _acao(acoes, "led").dados == {"slot": 3, "estado": "on"}
+    assert _acao(acoes, "led").dados == {"slot": 3, "estado": "pisca"}
     assert _acao(acoes, "tela").dados == {"chave": "devolva_slot", "slot": 3}
 
     fase, acoes, tent = processar(
@@ -134,7 +134,7 @@ def test_medicamento_nao_devolvido_pendente_e_limite():
     assert fase == Fase.RETORNO_PENDENTE
     assert tent == 0
     assert _acao(acoes, "buzzer").dados == {"padrao": "retorno"}
-    assert _acao(acoes, "led").dados == {"slot": 3, "estado": "on"}
+    assert _acao(acoes, "led").dados == {"slot": 3, "estado": "pisca"}
     assert _acao(acoes, "tela").dados == {"chave": "aviso_retorno", "slot": 3}
 
     fase, acoes, tent = processar(fase, _ctx(), cfg, "limite_retorno_excedido")
