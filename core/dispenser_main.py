@@ -3,7 +3,8 @@
 Monta Config + banco + coordenador + ponte e roda o loop de `tick`.
 Fase 3: com credencial própria configurada, a agenda vem da nuvem (Firestore)
 via `Sincronizador` + `FonteAgendaLocal`; sem ela, mantém `DISPENSER_AGENDA_JSON`
-(demonstração). Ponte simulada até a Fase 4.
+(demonstração). A ponte com a placa é escolhida por `_montar_ponte`
+(`DISPENSER_PONTE`/`SERIAL_BY_ID`): UART com a ESP32 ou simulada no dev.
 
 Fase 7 (boot e robustez) acrescenta o que o sistema operacional exige:
 - **fuso do paciente** aplicado no processo (`core/relogio.py`): a agenda não
@@ -35,7 +36,9 @@ from core.saude import NotificadorSaude
 from core.servidor_ui import ServidorUI
 from core.sync import FonteAgendaLocal, Sincronizador
 from core.transporte import TransporteFirestore
+from hardware.bridge.bridge_real import PonteSerial
 from hardware.bridge.bridge_simulada import PonteSimulada
+from hardware.bridge.hardware_bridge import HardwareBridge
 
 PADRAO_ESTADO = Path("/var/lib/dispenser/state.db")
 PADRAO_ENV = Path("/var/lib/dispenser/dispenser.env")
@@ -254,6 +257,33 @@ def main() -> None:
         trava.liberar()
 
 
+def _montar_ponte() -> HardwareBridge:
+    """Escolhe a ponte com a placa.
+
+    `DISPENSER_PONTE=serial` usa a ESP32 pela UART em `SERIAL_BY_ID`
+    (padrão `/dev/serial0`, a UART dos pinos 8/10 da Pi);
+    `DISPENSER_PONTE=simulada` força o simulador. Sem `DISPENSER_PONTE`,
+    usa a serial quando `SERIAL_BY_ID` está definido (instalação na Pi) e a
+    simulada caso contrário (desenvolvimento/painel).
+    """
+    modo = (os.environ.get("DISPENSER_PONTE") or "").strip().lower()
+    porta = (os.environ.get("SERIAL_BY_ID") or "").strip()
+    if not modo:
+        modo = "serial" if porta else "simulada"
+    if modo == "serial":
+        porta = porta or "/dev/serial0"
+        try:
+            baud = int(os.environ.get("DISPENSER_SERIAL_BAUD") or 115200)
+        except ValueError:
+            baud = 115200
+        _log(f"ponte serial com a placa em {porta} ({baud} baud)")
+        return PonteSerial(porta, baud)
+    if modo != "simulada":
+        _erro(f"DISPENSER_PONTE desconhecida ({modo!r}); usando a simulada")
+    _log("ponte de hardware simulada")
+    return PonteSimulada()
+
+
 def _rodar() -> None:
     _carregar_env_arquivo()
     config = Config.de_env()
@@ -286,7 +316,7 @@ def _rodar() -> None:
         config,
         db,
         fonte_agenda,
-        PonteSimulada(),
+        _montar_ponte(),
         publicador_ui=PublicadorLog(),
     )
     coord.conectar()

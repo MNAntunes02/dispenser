@@ -24,9 +24,15 @@ Documentação e estado do projeto: `docs/PROGRESSO.md`, `docs/BOOT.md`,
 - `dispenser-provision`: pareamento com o app por Bluetooth (Fase 3b). Só
   roda até o aparelho ser pareado.
 - Comunicação core ↔ UI: Unix socket com JSON (`/run/dispenser/core.sock`).
-- Placa controladora (Arduino/ESP32): USB serial, protocolo JSON em
-  `docs/PROTOCOLO.md`; todo acesso passa por `HardwareBridge` (real e
-  simulada).
+- Placa controladora ESP32 (projeto `Controle`): UART (`/dev/serial0`,
+  pinos 8/10 da Pi ↔ GPIO16/17 da ESP), um JSON por linha (protocolo no
+  README do `Controle` e em `hardware/bridge/bridge_real.py`). Todo acesso
+  passa por `HardwareBridge` (real e simulada). `DISPENSER_PONTE=serial|simulada`;
+  sem a variável, usa a serial quando `SERIAL_BY_ID` está definido.
+- A placa não tem sensor de slot: o LED do slot (achado no estoque pelo nome
+  do medicamento) acende na dose e na devolução, e a devolução é dada como
+  feita após `DISPENSER_TEMPO_COLOCACAO_S` (60 s) com a gaveta fechada. Só um
+  LED acende ou pisca por vez.
 
 ## Avisos ao cuidador (Fases 3, 6 e 7)
 

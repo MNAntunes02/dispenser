@@ -33,7 +33,11 @@ class HardwareBridge(ABC):
 
     @abstractmethod
     def acender_led(self, slot: int, estado: str) -> None:
-        """Controla LED do slot (`on`/`off`/`pisca`; `-1` = todos)."""
+        """Controla o LED do slot (1..12) com `on`/`off`/`pisca`.
+
+        `-1` só é aceito com `off` (apaga). O circuito de LEDs (mux) acende um
+        LED por vez: acender ou piscar todos de uma vez nunca é pedido.
+        """
 
     @abstractmethod
     def buzzer(self, padrao: str) -> None:
@@ -41,6 +45,16 @@ class HardwareBridge(ABC):
 
     def registrar_evento(self, handler: EventoHandler) -> None:
         """Registra callback que recebe eventos da placa (dict do PROTOCOLO)."""
+
+    @property
+    def tem_sensor_slot(self) -> bool:
+        """`True` quando a placa informa `slot_presente`/`slot_ausente`.
+
+        Sem esse sensor (placa ESP32 atual), o core não espera a confirmação
+        do slot: a devolução é dada como feita depois de
+        `Config.tempo_colocacao_s` com a gaveta fechada.
+        """
+        return True
 
     def simular(self, evento: dict) -> bool:
         """Tenta injetar um evento como se viesse da placa.
