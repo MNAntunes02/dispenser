@@ -574,6 +574,8 @@ class Coordenador:
             self._db.registrar_log(
                 "registro_slot_escolhido", detalhe=f"slot:{slot}"
             )
+            # Mostra ao usuário em qual slot pôr a cartela (só esse LED).
+            self._ponte.acender_led(slot, "on")
             return True
 
     def _confirmar_registro(self, registro_id: str) -> bool:
@@ -598,6 +600,7 @@ class Coordenador:
             self._db.registrar_log(
                 "registro_estoque_confirmado", detalhe=f"slot:{slot},qtd:{quantidade}"
             )
+            self._ponte.acender_led(slot, "off")
             self._registro = None
             self._ultima_tela = None
             self._publicar_reposo_se_precisa()
@@ -616,6 +619,8 @@ class Coordenador:
                 self._db.registrar_log("registro_cancelacao_ignorada")
                 return self._recusar("registro_id_diferente")
             self._db.registrar_log("registro_cancelado")
+            if registro.get("slot") is not None:
+                self._ponte.acender_led(int(registro["slot"]), "off")
             self._registro = None
             self._ultima_tela = None
             self._publicar_reposo_se_precisa()

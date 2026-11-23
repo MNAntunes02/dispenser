@@ -157,3 +157,42 @@ def test_retrato_inclui_estoque(montagem):
         "estoque",
     ]
     assert len(mensagens[-1]["itens"]) == 12
+
+
+class _PonteComLeds(PonteSimulada):
+    def __init__(self):
+        super().__init__(slots=12)
+        self.leds: list[tuple[int, str]] = []
+
+    def acender_led(self, slot, estado):
+        self.leds.append((slot, estado))
+
+
+def _montar_com_leds(tmp_path):
+    db = Database(tmp_path / "leds.db")
+    db.conectar()
+    pub = PublicadorLog()
+    ponte = _PonteComLeds()
+    coord = Coordenador(Config(), db, AgendaMemo([]), ponte, publicador_ui=pub)
+    coord.conectar()
+    return coord, pub, ponte
+
+
+def test_led_do_slot_acende_no_registro_e_apaga_ao_confirmar(tmp_path):
+    coord, pub, ponte = _montar_com_leds(tmp_path)
+    coord.entrada_ui(comando_iniciar_registro("Losartana", "50mg"))
+    registro_id = _ultima_tela(pub)["registroId"]
+    assert ponte.leds == []  # ainda na câmera: nenhum slot escolhido
+    coord.entrada_ui(comando_registrar_leitura(registro_id, 7))
+    assert ponte.leds == [(12, "on")]
+    coord.entrada_ui(comando_confirmar_registro(registro_id))
+    assert ponte.leds[-1] == (12, "off")
+
+
+def test_led_do_slot_apaga_ao_cancelar_registro(tmp_path):
+    coord, pub, ponte = _montar_com_leds(tmp_path)
+    coord.entrada_ui(comando_iniciar_registro("Losartana"))
+    registro_id = _ultima_tela(pub)["registroId"]
+    coord.entrada_ui(comando_registrar_leitura(registro_id, 3))
+    assert coord.cancelar_registro(registro_id) is True
+    assert ponte.leds == [(12, "on"), (12, "off")]
