@@ -364,6 +364,10 @@ def _rodar() -> None:
         return bool(ok), "" if ok else coord.motivo_ui()
 
     ultimo_sync = 0.0
+    #: Último `Registro/estado` publicado. A contagem do cadastro pode vir da
+    #: câmera (UI do dispensador), sem comando do app: publicar na mudança
+    #: faz o app avançar na hora, em vez de esperar o ciclo de sync.
+    ultimo_registro: dict | None = None
     mtime_env = _mtime_env()
     try:
         while not parar:
@@ -383,6 +387,11 @@ def _rodar() -> None:
                     )
                 except Exception as erro:  # rede não pode travar a dose
                     _erro(f"ponte com o app falhou: {erro}")
+                registro_atual = coord.retrato_registro()
+                if registro_atual != ultimo_registro and sincronizador.publicar_registro(
+                    registro_atual
+                ):
+                    ultimo_registro = registro_atual
             if sincronizador is not None and agora - ultimo_sync >= config.intervalo_sync_s:
                 ultimo_sync = agora
                 try:
