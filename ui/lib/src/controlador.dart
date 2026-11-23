@@ -151,6 +151,7 @@ class ControladorUI extends ChangeNotifier {
     DetectorConsumo? detector,
     this.limiteSemTela = const Duration(seconds: 10),
     this.intervaloVigia = const Duration(seconds: 1),
+    this.intervaloNovaFoto = const Duration(seconds: 5),
     this.maxTentativasSemTela = 2,
   }) : _agora = relogio ?? DateTime.now,
        _detector = detector ?? const DetectorConsumoNulo() {
@@ -168,6 +169,9 @@ class ControladorUI extends ChangeNotifier {
   final DetectorConsumo _detector;
   final Duration limiteSemTela;
   final Duration intervaloVigia;
+
+  /// Espera antes de tirar outra foto quando a anterior não achou comprimido.
+  final Duration intervaloNovaFoto;
   final int maxTentativasSemTela;
   late final StreamSubscription<EventoCore> _eventos;
   late final StreamSubscription<void> _visao;
@@ -183,6 +187,8 @@ class ControladorUI extends ChangeNotifier {
   bool _conectado = false;
   Object? _erro;
   Timer? _relogio;
+  Timer? _refazerFoto;
+  Uint8List? _fotoRegistro;
 
   DateTime? _semTelaDesde;
   int _tentativasSemTela = 0;
@@ -275,10 +281,18 @@ class ControladorUI extends ChangeNotifier {
   /// Último frame do preview da câmera, se houver (passo 2).
   Uint8List? get quadro => _quadro;
 
+  /// Foto anotada (caixas pill/no_pill) que gerou a contagem do cadastro.
+  /// Fica disponível no último passo (`registro_slot`) para o usuário ver o
+  /// que a câmera contou.
+  Uint8List? get fotoRegistro => _fotoRegistro;
+
   /// Erro mostrado quando o core está conectado mas não manda tela.
   String? get erroSemTela => _erroSemTela;
 
   void iniciar() {
+    // Sobe a detecção já no boot (modelo carregado e aquecido): no cadastro
+    // e na dose a câmera abre sem esperar o Python/YOLO carregarem.
+    _detector.preaquecer();
     _relogio = Timer.periodic(intervaloVigia, (_) {
       _verificarSemTela();
       notifyListeners();
@@ -328,6 +342,10 @@ class ControladorUI extends ChangeNotifier {
         ? '$chave:${_tela?.registroId ?? ''}'
         : chave;
     final deveLigar = noConsumo || noRegistro;
+    // A foto do cadastro vale até o fim do fluxo de registro.
+    if (!_conectado || (chave != 'registro_posicionar' && chave != 'registro_slot')) {
+      _fotoRegistro = null;
+    }
     if (deveLigar) {
       if (!_visaoLigada || _visaoChave != chaveEspecifica) {
         _visaoLigada = true;
@@ -338,7 +356,11 @@ class ControladorUI extends ChangeNotifier {
         _quadro = null;
         _visaoAviso = null;
         _visaoIniciadaEm = _agora();
-        if (noRegistro && !_detector.ativo) _detector.iniciar();
+        // Cadastro: uma foto única em resolução cheia. Dose: vídeo contínuo.
+        if (noRegistro) {
+          _fotoRegistro = null;
+          _detector.tirarFoto();
+        }
         if (noConsumo && !_detector.ativo) _detector.iniciar();
       }
     } else if (_visaoLigada) {
@@ -350,6 +372,8 @@ class ControladorUI extends ChangeNotifier {
       _quadro = null;
       _visaoAviso = null;
       _visaoIniciadaEm = null;
+      _refazerFoto?.cancel();
+      _refazerFoto = null;
       _detector.parar();
     }
   }
@@ -369,6 +393,9 @@ class ControladorUI extends ChangeNotifier {
       return;
     }
     _quadro = quadro;
+    // Chegou imagem: a câmera abriu. Avisos da abertura (tentativas, stderr)
+    // não valem mais.
+    _visaoAviso = null;
     notifyListeners();
   }
 
@@ -396,12 +423,26 @@ class ControladorUI extends ChangeNotifier {
     _visaoEstavel = true;
     if (leitura.pill <= 0) {
       _visaoSemComprimidos = true;
+      // Foto sem comprimido (cartela fora de posição): tira outra depois de
+      // um tempo para o usuário reposicionar.
+      if (leitura.foto) {
+        _refazerFoto?.cancel();
+        _refazerFoto = Timer(intervaloNovaFoto, () {
+          _refazerFoto = null;
+          if (_conectado && _tela?.chave == 'registro_posicionar') {
+            _visaoEstavel = false;
+            _detector.tirarFoto();
+            notifyListeners();
+          }
+        });
+      }
       notifyListeners();
       return;
     }
     _visaoSemComprimidos = false;
     if (_leituraRegistroEnviada) return;
     _leituraRegistroEnviada = true;
+    _fotoRegistro = leitura.quadro ?? _quadro;
     cliente.registrarLeitura(_tela?.registroId ?? '', leitura.pill);
     notifyListeners();
   }
@@ -461,6 +502,7 @@ class ControladorUI extends ChangeNotifier {
   @override
   void dispose() {
     _relogio?.cancel();
+    _refazerFoto?.cancel();
     unawaited(_eventos.cancel());
     unawaited(_visao.cancel());
     unawaited(_leiturasVisao.cancel());

@@ -133,6 +133,7 @@ const String kPng1x1 =
   DateTime Function()? relogio,
   Duration limiteSemTela = const Duration(seconds: 5),
   Duration intervaloVigia = const Duration(seconds: 1),
+  Duration intervaloNovaFoto = const Duration(milliseconds: 20),
 }) {
   final memoria = CanalMemoria();
   final cliente = ClienteCoreFake(memoria)..iniciar();
@@ -142,6 +143,7 @@ const String kPng1x1 =
     detector: detector,
     limiteSemTela: limiteSemTela,
     intervaloVigia: intervaloVigia,
+    intervaloNovaFoto: intervaloNovaFoto,
   )..iniciar();
   return (cliente: cliente, controlador: controlador);
 }
@@ -499,6 +501,33 @@ void main() {
       },
     );
 
+    test('foto de cadastro sem comprimido tira outra foto', () async {
+      final detector = DetectorConsumoFake();
+      final l = _ligado(detector: detector);
+      l.cliente.receberMensagem(kRotulos);
+      l.cliente.receberMensagem(kAgenda());
+      l.cliente.receberMensagem(
+        kTela(
+          chave: 'registro_posicionar',
+          mensagem: 'Posicione a cartela na área de detecção',
+          fluxo: 'registro',
+          registroId: 'abc123',
+        ),
+      );
+      await pumpEventQueue();
+      expect(detector.fotos, 1);
+
+      detector.emitirLeitura(const Leitura(0, 2, foto: true));
+      await pumpEventQueue();
+      expect((l.controlador.estado as EstadoRegistro).visaoSemComprimidos, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(detector.fotos, 2);
+
+      detector.emitirLeitura(const Leitura(6, 0, foto: true));
+      await pumpEventQueue();
+      expect(l.cliente.memoria.enviados.single, contains('"quantidade":6'));
+    });
+
     test('registro liga a câmera e envia só a leitura estável', () async {
       final detector = DetectorConsumoFake();
       final l = _ligado(detector: detector);
@@ -514,7 +543,9 @@ void main() {
       );
       await pumpEventQueue();
 
-      expect(detector.inicios, 1);
+      // Cadastro usa foto única, não o vídeo contínuo da dose.
+      expect(detector.fotos, 1);
+      expect(detector.inicios, 0);
       expect(l.controlador.estado, isA<EstadoRegistro>());
       expect(l.cliente.memoria.enviados, isEmpty);
 
@@ -1004,6 +1035,56 @@ void main() {
       expect(grade.left, greaterThan(tester.view.physicalSize.width / 2));
       expect(aviso.top, greaterThanOrEqualTo(grade.bottom));
 
+      l.controlador.dispose();
+      await encerrar(tester, l.cliente);
+    });
+
+    testWidgets('último passo do cadastro mostra a foto anotada à direita do texto', (
+      tester,
+    ) async {
+      final detector = DetectorConsumoFake();
+      final l = _ligado(detector: detector);
+      l.cliente.receberMensagem(kRotulos);
+      l.cliente.receberMensagem(kAgenda());
+      l.cliente.receberMensagem(
+        kTela(
+          chave: 'registro_posicionar',
+          mensagem: 'Posicione a cartela na área de detecção',
+          fluxo: 'registro',
+          registroId: 'abc123',
+        ),
+      );
+      await tester.pump();
+      await tester.pumpWidget(DispenserApp(controlador: l.controlador));
+      await tester.pump();
+
+      // A foto do cadastro chega com o quadro anotado (caixas pill/no_pill).
+      final foto = base64Decode(kPng1x1);
+      detector.emitirQuadro(foto);
+      detector.emitirLeitura(Leitura(7, 2, quadro: foto, foto: true));
+      await tester.pump();
+
+      l.cliente.receberMensagem(
+        kTela(
+          chave: 'registro_slot',
+          mensagem: 'Cartela com 7 comprimidos. Coloque no slot 12.',
+          fluxo: 'registro',
+          slot: 12,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      const mensagem = 'Cartela com 7 comprimidos. Coloque no slot 12.';
+      expect(find.text(mensagem), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('Confirme no painel após colocar a cartela'), findsOneWidget);
+      esperarTextoAEsquerdaDaCamera(tester, mensagem);
+
+      // Fora do cadastro a foto some.
+      l.cliente.receberMensagem(kTela(chave: 'reposo', mensagem: 'Tudo em dia'));
+      await tester.pump();
+      expect(l.controlador.fotoRegistro, isNull);
       l.controlador.dispose();
       await encerrar(tester, l.cliente);
     });

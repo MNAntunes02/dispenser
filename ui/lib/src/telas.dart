@@ -57,6 +57,7 @@ class TelaDispensador extends StatelessWidget {
               tela: tela,
               aviso: aviso,
               quadro: controlador.quadro,
+              fotoRegistro: controlador.fotoRegistro,
               visaoAtiva: visaoAtiva,
               visaoEstavel: visaoEstavel,
               visaoSemComprimidos: visaoSemComprimidos,
@@ -474,6 +475,15 @@ class CartaoProximaDose extends StatelessWidget {
   }
 }
 
+/// Status enquanto a câmera abre. Com a detecção pré-carregada no boot são
+/// poucos segundos; logo depois do boot (modelo ainda carregando) pode levar
+/// mais. Mostra o tempo para o usuário esperar em vez de desistir.
+String textoAbrindoCamera(String base, Duration espera) {
+  final segundos = espera.inSeconds;
+  if (segundos < 3) return base;
+  return '$base ${segundos}s — aguarde';
+}
+
 /// Registro de cartela: posicionar na câmera ou aguardar confirmação do slot.
 ///
 /// A leitura da câmera é enviada ao core como dado de sensor; a confirmação de
@@ -486,6 +496,7 @@ class TelaRegistro extends StatelessWidget {
     required this.tela,
     this.aviso,
     this.quadro,
+    this.fotoRegistro,
     this.visaoAtiva = false,
     this.visaoEstavel = false,
     this.visaoSemComprimidos = false,
@@ -498,6 +509,9 @@ class TelaRegistro extends StatelessWidget {
   final Tela tela;
   final Aviso? aviso;
   final Uint8List? quadro;
+
+  /// Foto anotada da contagem, mostrada à direita do texto no último passo.
+  final Uint8List? fotoRegistro;
   final bool visaoAtiva;
   final bool visaoEstavel;
   final bool visaoSemComprimidos;
@@ -515,7 +529,12 @@ class TelaRegistro extends StatelessWidget {
       return rotulos.preenchido('registro_aguardando', const {});
     }
     if (visaoAviso != null) return 'Câmera: $visaoAviso';
-    if (quadro == null) return rotulos.preenchido('registro_preparando', const {});
+    if (quadro == null) {
+      return textoAbrindoCamera(
+        rotulos.preenchido('registro_preparando', const {}),
+        visaoEspera,
+      );
+    }
     return rotulos.preenchido('registro_apontar', const {});
   }
 
@@ -541,6 +560,12 @@ class TelaRegistro extends StatelessWidget {
           Expanded(
             child: posicionar
                 ? _MensagemEPreview(mensagem: tela.mensagem, quadro: quadro, status: _statusRegistro)
+                : tela.chave == 'registro_slot' && fotoRegistro != null
+                ? _MensagemEPreview(
+                    mensagem: tela.mensagem,
+                    quadro: fotoRegistro,
+                    status: rotulos.preenchido('registro_slot_dica', const {}),
+                  )
                 : Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(horizontal: Espaco.xxl, vertical: Espaco.l),
@@ -621,8 +646,7 @@ class TelaDose extends StatelessWidget {
     if (visaoEstavel) return 'Leitura estável — aguardando liberação no painel';
     if (visaoAviso != null) return 'Câmera: $visaoAviso';
     if (quadro == null) {
-      final segundos = visaoEspera.inSeconds;
-      return segundos < 3 ? 'Preparando câmera...' : 'Preparando câmera... ${segundos}s (o primeiro frame demora)';
+      return textoAbrindoCamera('Preparando câmera...', visaoEspera);
     }
     return 'Aponte a cartela para a câmera';
   }

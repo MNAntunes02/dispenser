@@ -22,11 +22,14 @@ import 'dart:typed_data';
 /// **não** entra na igualdade: a estabilidade depende só da contagem, e cada
 /// frame novo invalidaria a janela.
 class Leitura {
-  const Leitura(this.pill, this.noPill, {this.quadro});
+  const Leitura(this.pill, this.noPill, {this.quadro, this.foto = false});
 
   final int pill;
   final int noPill;
   final Uint8List? quadro;
+
+  /// Leitura de foto única (cadastro): vale sozinha, sem janela de estabilidade.
+  final bool foto;
 
   @override
   bool operator ==(Object other) =>
@@ -55,7 +58,12 @@ Leitura? leituraDeLinha(String linha) {
   final pill = bruto['pill'];
   final noPill = bruto['no_pill'];
   if (pill is! int || noPill is! int) return null;
-  return Leitura(pill, noPill, quadro: _decodificarQuadro(bruto['frame']));
+  return Leitura(
+    pill,
+    noPill,
+    quadro: _decodificarQuadro(bruto['frame']),
+    foto: bruto['foto'] == true,
+  );
 }
 
 /// Decodifica o JPEG em base64 do preview. Frame inválido não invalida a
@@ -122,7 +130,15 @@ class ConfiguracaoVisao {
     required this.minPilulas,
     this.preview = true,
     this.previewFps = 5,
+    this.largura = larguraPadrao,
+    this.altura = alturaPadrao,
+    this.maxTentativas = 5,
+    this.esperaNovaTentativa = const Duration(seconds: 3),
   });
+
+  /// Resolução de captura padrão: sensor IMX219 inteiro (3280x2464).
+  static const int larguraPadrao = 3280;
+  static const int alturaPadrao = 2464;
 
   final bool ativo;
   final String python;
@@ -138,6 +154,15 @@ class ConfiguracaoVisao {
 
   /// Quadros de preview por segundo (0 = todo frame).
   final double previewFps;
+
+  /// Resolução de captura passada ao script (`--largura`/`--altura`).
+  final int largura;
+  final int altura;
+
+  /// Quantas vezes seguidas a câmera é reaberta quando o processo cai antes
+  /// do primeiro frame (CMA ocupado, câmera ainda presa por outro processo).
+  final int maxTentativas;
+  final Duration esperaNovaTentativa;
 
   /// Lê `DISPENSER_VISAO_*` do ambiente. Sem `DISPENSER_VISAO_SCRIPT` a
   /// detecção fica desligada; a liberação manual continua disponível.
@@ -156,6 +181,8 @@ class ConfiguracaoVisao {
       minPilulas: _int(ambiente['DISPENSER_VISAO_MIN_PILL']) ?? 0,
       preview: _bool(ambiente['DISPENSER_VISAO_PREVIEW']) ?? true,
       previewFps: _double(ambiente['DISPENSER_VISAO_PREVIEW_FPS']) ?? 5,
+      largura: _int(ambiente['DISPENSER_VISAO_LARGURA']) ?? larguraPadrao,
+      altura: _int(ambiente['DISPENSER_VISAO_ALTURA']) ?? alturaPadrao,
     );
   }
 }
@@ -167,6 +194,23 @@ bool? _bool(String? valor) {
 }
 
 int? _int(String? valor) => int.tryParse((valor ?? '').trim());
+
+/// Log informativo do libcamera/picamera2 (`[0:27:17.0] [2202]  INFO ...`).
+final _logLibcamera = RegExp(r'\]\s+(INFO|DEBUG|WARN)\s');
+
+/// Linha do stderr que indica falha de verdade (vai para a tela).
+final _linhaDeErro = RegExp(
+  r'error|erro|traceback|exception|falh|fail|cannot|could not|nenhuma camera|'
+  r'killed|out of memory|no such',
+  caseSensitive: false,
+);
+
+/// O stderr do script é ruidoso (libcamera, carregamento do modelo). Só o que
+/// parece erro vira aviso na tela; o resto fica no log.
+bool linhaStderrEhErro(String linha) {
+  if (_logLibcamera.hasMatch(linha)) return false;
+  return _linhaDeErro.hasMatch(linha);
+}
 
 double? _double(String? valor) => double.tryParse((valor ?? '').trim());
 
@@ -191,8 +235,15 @@ abstract class DetectorConsumo {
   /// A detecção está ligada e deveria haver uma câmera rodando.
   bool get ativo => false;
 
+  /// Sobe o processo de detecção já com o modelo carregado, sem abrir a
+  /// câmera (chamado no boot da UI). Idempotente.
+  void preaquecer();
+
   /// Liga a detecção (chamado ao entrar no passo 2). Idempotente.
   void iniciar();
+
+  /// Tira uma única foto e emite a leitura dela em [leituras] (cadastro).
+  void tirarFoto();
 
   /// Desliga a detecção (ao sair do passo 2 ou cair a conexão).
   void parar();
@@ -220,7 +271,13 @@ class DetectorConsumoNulo implements DetectorConsumo {
   bool get ativo => false;
 
   @override
+  void preaquecer() {}
+
+  @override
   void iniciar() {}
+
+  @override
+  void tirarFoto() {}
 
   @override
   void parar() {}
@@ -238,6 +295,8 @@ class DetectorConsumoFake implements DetectorConsumo {
 
   int inicios = 0;
   int paradas = 0;
+  int fotos = 0;
+  int preaquecimentos = 0;
   bool _ligado = false;
 
   @override
@@ -256,9 +315,18 @@ class DetectorConsumoFake implements DetectorConsumo {
   bool get ativo => _ligado;
 
   @override
+  void preaquecer() => preaquecimentos++;
+
+  @override
   void iniciar() {
     _ligado = true;
     inicios++;
+  }
+
+  @override
+  void tirarFoto() {
+    _ligado = true;
+    fotos++;
   }
 
   @override
@@ -297,7 +365,16 @@ class DetectorConsumoFake implements DetectorConsumo {
   }
 }
 
-/// Detector real: dispara o script Python e lê as leituras NDJSON.
+/// Detector real: um processo Python **pré-carregado** (`--servico`).
+///
+/// O processo sobe no boot da UI ([preaquecer]), importa o YOLO e faz a 1ª
+/// inferência (que é quando o NCNN realmente carrega) uma única vez. Depois
+/// fica esperando comandos no stdin: `abrir` (vídeo, passo da dose), `foto`
+/// (foto única, cadastro) e `fechar`. Abrir a câmera passa a custar só o
+/// tempo do libcamera, em vez de ~1 min por vez no Pi 3.
+///
+/// Se o processo cair, ele é reaberto sozinho; o comando em andamento é
+/// reenviado quando a nova instância sobe.
 class DetectorConsumoProcesso implements DetectorConsumo {
   DetectorConsumoProcesso(this.config, {EstabilidadeLeitura? estabilidade})
     : _estabilidade =
@@ -317,7 +394,15 @@ class DetectorConsumoProcesso implements DetectorConsumo {
 
   Process? _processo;
   StreamSubscription<String>? _linhas;
-  bool _deveRodar = false;
+  Timer? _novaTentativa;
+  int _tentativas = 0;
+  bool _pronto = false;
+  bool _recebeuFrame = false;
+  bool _encerrado = false;
+  DateTime? _pedidoEm;
+
+  /// Comando em andamento (`abrir`/`foto`), ou `null` com a câmera desligada.
+  String? _modo;
 
   @override
   Stream<void> get confirmacoes => _controller.stream;
@@ -332,15 +417,59 @@ class DetectorConsumoProcesso implements DetectorConsumo {
   Stream<String> get avisos => _avisosController.stream;
 
   @override
-  bool get ativo => _deveRodar && config.ativo;
+  bool get ativo => _modo != null && config.ativo;
+
+  /// Modelo carregado e aquecido no processo atual.
+  bool get pronto => _pronto;
+
+  @override
+  void preaquecer() {
+    if (!config.ativo || _encerrado) return;
+    _garantirProcesso();
+  }
 
   @override
   void iniciar() {
-    if (!config.ativo || _deveRodar) return;
-    _deveRodar = true;
+    if (!config.ativo || _modo == 'abrir') return;
+    _pedir('abrir');
+  }
+
+  @override
+  void tirarFoto() {
+    if (!config.ativo) return;
+    _pedir('foto');
+  }
+
+  void _pedir(String modo) {
+    _modo = modo;
+    _pedidoEm = DateTime.now();
+    _recebeuFrame = false;
     _ultimosErros.clear();
     _estabilidade.reiniciar();
-    unawaited(_iniciarProcesso());
+    if (_processo == null) {
+      _tentativas = 0;
+      _garantirProcesso(); // o comando sai quando o processo subir
+    } else {
+      _enviar(modo);
+    }
+  }
+
+  @override
+  void parar() {
+    final estava = _modo;
+    _modo = null;
+    _estabilidade.reiniciar();
+    if (estava == 'abrir') _enviar('fechar');
+  }
+
+  void _enviar(String cmd) {
+    final processo = _processo;
+    if (processo == null) return;
+    try {
+      processo.stdin.writeln(jsonEncode({'cmd': cmd}));
+    } catch (erro) {
+      _registrarLog('falha ao enviar $cmd: $erro');
+    }
   }
 
   void _registrarLog(String mensagem) {
@@ -353,7 +482,10 @@ class DetectorConsumoProcesso implements DetectorConsumo {
     final texto = _resumir(mensagem);
     if (texto.isEmpty) return;
     _registrarLog(texto);
-    if (!_avisosController.isClosed) _avisosController.add(texto);
+    // Sem câmera pedida, falha do processo de fundo não aparece na tela.
+    if (_modo != null && !_avisosController.isClosed) {
+      _avisosController.add(texto);
+    }
   }
 
   void _guardarErro(String linha) {
@@ -363,10 +495,23 @@ class DetectorConsumoProcesso implements DetectorConsumo {
     if (_ultimosErros.length > 8) _ultimosErros.removeAt(0);
   }
 
+  bool _subindo = false;
+
+  void _garantirProcesso() {
+    if (_processo != null || _subindo || _encerrado) return;
+    _subindo = true;
+    unawaited(_iniciarProcesso().whenComplete(() => _subindo = false));
+  }
+
   Future<void> _iniciarProcesso() async {
+    _tentativas++;
+    _pronto = false;
     _registrarLog(
-      'iniciando ${config.script} (camera=${config.camera}, modelo=${config.modelo})',
+      'iniciando ${config.script} --servico (camera=${config.camera}, '
+      '${config.largura}x${config.altura}, modelo=${config.modelo}, '
+      'tentativa $_tentativas)',
     );
+    final inicio = DateTime.now();
     try {
       final processo = await Process.start(config.python, <String>[
         config.script,
@@ -374,6 +519,10 @@ class DetectorConsumoProcesso implements DetectorConsumo {
         config.modelo,
         '--camera',
         '${config.camera}',
+        '--largura',
+        '${config.largura}',
+        '--altura',
+        '${config.altura}',
         '--conf',
         '${config.conf}',
         '--ndjson',
@@ -382,35 +531,51 @@ class DetectorConsumoProcesso implements DetectorConsumo {
           '--preview-fps',
           '${config.previewFps}',
         ],
+        '--servico',
       ]);
-      if (!_deveRodar) {
-        // `parar()` chegou antes de o processo subir: não deixar câmera órfã.
+      if (_encerrado) {
         processo.kill();
         return;
       }
       _processo = processo;
-      _registrarLog('câmera iniciada (pid ${processo.pid})');
+      // Processo que morreu com o pipe aberto: o erro de escrita (EPIPE) sai
+      // no `done` do stdin. Sem isto ele vira exceção não tratada na UI.
+      unawaited(
+        processo.stdin.done.then<void>((_) {}, onError: (Object erro) {
+          _registrarLog('stdin da detecção fechado: $erro');
+        }),
+      );
+      _registrarLog('processo de detecção iniciado (pid ${processo.pid})');
       _linhas = processo.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .listen(_tratarLinha);
+          .listen((linha) => _tratarLinha(linha, inicio));
       processo.stderr
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .listen((linha) {
-            _guardarErro(linha);
-            _registrarAviso('stderr: $linha');
+            if (linhaStderrEhErro(linha)) {
+              _guardarErro(linha);
+              _registrarAviso('stderr: $linha');
+            } else {
+              _registrarLog(linha);
+            }
           });
+      // Comando pedido antes de o processo existir: vai para o buffer do
+      // stdin e é lido assim que o modelo terminar de aquecer.
+      final modo = _modo;
+      if (modo != null) _enviar(modo);
       unawaited(
         processo.exitCode.then((codigo) {
           if (!identical(_processo, processo)) return;
           _processo = null;
           _linhas = null;
-          if (!_deveRodar) return;
+          _pronto = false;
+          if (_encerrado) return;
           final ultimo = _ultimosErros.isEmpty
               ? ''
               : ' — ${_ultimosErros.last}';
-          _registrarAviso('câmera encerrou (código $codigo)$ultimo');
+          _agendarNovaTentativa('detecção encerrou (código $codigo)$ultimo');
         }),
       );
     } on ProcessException catch (erro) {
@@ -420,18 +585,59 @@ class DetectorConsumoProcesso implements DetectorConsumo {
     }
   }
 
-  void _tratarLinha(String linha) {
+  /// Reabre o processo se ele cair. Cair depois de já ter funcionado zera a
+  /// contagem (é uma falha nova); caindo seguido sem nunca ficar pronto, para
+  /// em `maxTentativas` e deixa o aviso na tela (um novo pedido tenta de novo).
+  void _agendarNovaTentativa(String motivo) {
+    if (_pronto || _recebeuFrame) _tentativas = 0;
+    if (_tentativas >= config.maxTentativas) {
+      _registrarAviso('$motivo; a câmera não abriu após $_tentativas tentativas');
+      return;
+    }
+    _registrarAviso(
+      '$motivo; abrindo de novo (tentativa ${_tentativas + 1} de ${config.maxTentativas})',
+    );
+    _novaTentativa?.cancel();
+    _novaTentativa = Timer(config.esperaNovaTentativa, () {
+      _novaTentativa = null;
+      _garantirProcesso();
+    });
+  }
+
+  void _tratarLinha(String linha, DateTime inicioProcesso) {
+    final texto = linha.trim();
+    if (texto.startsWith('{"e"')) {
+      _tratarEvento(texto, inicioProcesso);
+      return;
+    }
     final leitura = leituraDeLinha(linha);
     if (leitura == null) {
-      final texto = linha.trim();
-      if (texto.isNotEmpty && !texto.startsWith('{')) {
-        _registrarLog(texto);
-      }
+      if (texto.isNotEmpty && !texto.startsWith('{')) _registrarLog(texto);
       return;
+    }
+    // Frame que chegou depois do `fechar` (ou foto já entregue): descarta.
+    final modo = _modo;
+    if (modo == null) return;
+    if (!_recebeuFrame) {
+      _recebeuFrame = true;
+      final espera = _pedidoEm == null
+          ? 0
+          : DateTime.now().difference(_pedidoEm!).inMilliseconds / 1000;
+      _registrarLog(
+        'primeira imagem da câmera após ${espera.toStringAsFixed(1)}s'
+        '${leitura.foto ? ' (foto)' : ''}',
+      );
     }
     final quadro = leitura.quadro;
     if (quadro != null && !_quadrosController.isClosed) {
       _quadrosController.add(quadro);
+    }
+    if (leitura.foto) {
+      // Foto única: é o resultado do cadastro, sem janela de estabilidade.
+      if (modo == 'foto') _modo = null;
+      if (!_controller.isClosed) _controller.add(null);
+      if (!_leiturasController.isClosed) _leiturasController.add(leitura);
+      return;
     }
     if (_estabilidade.registrar(leitura)) {
       if (!_controller.isClosed) _controller.add(null);
@@ -439,25 +645,57 @@ class DetectorConsumoProcesso implements DetectorConsumo {
     }
   }
 
+  void _tratarEvento(String texto, DateTime inicioProcesso) {
+    final Object? bruto;
+    try {
+      bruto = jsonDecode(texto);
+    } on FormatException {
+      return;
+    }
+    if (bruto is! Map) return;
+    switch (bruto['e']) {
+      case 'pronto':
+        _pronto = true;
+        _tentativas = 0;
+        final segundos = DateTime.now().difference(inicioProcesso).inSeconds;
+        _registrarLog(
+          'detecção pronta em ${segundos}s (aquecimento ${bruto['aquecimento_s']}s)',
+        );
+      case 'erro':
+        final motivo = '${bruto['motivo'] ?? 'falha'}';
+        _guardarErro(motivo);
+        _registrarAviso('${bruto['cmd'] ?? ''}: $motivo');
+        // Foto que falhou: tenta de novo enquanto a tela ainda pede.
+        if (_modo == 'foto') {
+          _novaTentativa?.cancel();
+          _novaTentativa = Timer(config.esperaNovaTentativa, () {
+            _novaTentativa = null;
+            if (_modo == 'foto') _enviar('foto');
+          });
+        }
+    }
+  }
+
   @override
-  void parar() {
-    _deveRodar = false;
+  Future<void> dispose() async {
+    _encerrado = true;
+    _modo = null;
+    _novaTentativa?.cancel();
+    _novaTentativa = null;
     final processo = _processo;
     _processo = null;
-    _linhas?.cancel();
+    await _linhas?.cancel();
     _linhas = null;
     if (processo != null) {
+      try {
+        processo.stdin.writeln(jsonEncode({'cmd': 'sair'}));
+        await processo.stdin.close();
+      } catch (_) {}
       processo.kill();
       Timer(const Duration(seconds: 3), () {
         processo.kill(ProcessSignal.sigkill);
       });
     }
-    _estabilidade.reiniciar();
-  }
-
-  @override
-  Future<void> dispose() async {
-    parar();
     await _controller.close();
     await _leiturasController.close();
     await _quadrosController.close();

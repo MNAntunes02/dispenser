@@ -303,7 +303,7 @@ void main() {
         final detector = DetectorConsumoProcesso(config);
         detector.iniciar();
         await _esperar(
-          () => args.existsSync() && args.readAsLinesSync().length >= 10,
+          () => args.existsSync() && args.readAsLinesSync().length >= 14,
           porque: 'os argumentos do script',
         );
         final linhas = args.readAsStringSync().trim().split('\n');
@@ -314,6 +314,10 @@ void main() {
             'best_ncnn_model',
             '--camera',
             '1',
+            '--largura',
+            '3280',
+            '--altura',
+            '2464',
             '--conf',
             '0.5',
             '--ndjson',
@@ -391,6 +395,92 @@ void main() {
 
       detector.parar();
       expect(detector.ativo, isFalse);
+      await sub.cancel();
+      await detector.dispose();
+      gerador.parent.deleteSync(recursive: true);
+    });
+
+    test('logs do libcamera e do modelo não viram aviso', () {
+      expect(
+        linhaStderrEhErro(
+          '[0:27:17.075313078] [2202]  INFO RPI pipeline_base.cpp:1123 Using configuration file',
+        ),
+        isFalse,
+      );
+      expect(linhaStderrEhErro('Loading best_ncnn_model for NCNN inference...'), isFalse);
+      expect(linhaStderrEhErro('Traceback (most recent call last):'), isTrue);
+      expect(linhaStderrEhErro('RuntimeError: Nenhuma camera encontrada pelo libcamera'), isTrue);
+      expect(
+        linhaStderrEhErro('[0:01:02.1] [99] ERROR V4L2 v4l2_videodevice.cpp:1 Failed to allocate'),
+        isTrue,
+      );
+    });
+
+    test('reabre a câmera quando o processo cai antes do 1º frame', () async {
+      final dir = Directory.systemTemp.createTempSync('visao');
+      final contador = File('${dir.path}/n.txt')..writeAsStringSync('');
+      // 1ª execução falha; a 2ª entrega leitura.
+      final gerador = File('${dir.path}/gerador.sh')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'echo x >> "${contador.path}"\n'
+          'if [ \$(wc -l < "${contador.path}") -lt 2 ]; then\n'
+          '  echo "RuntimeError: Failed to allocate buffers" >&2; exit 1\n'
+          'fi\n'
+          'echo \'{"pill": 2, "no_pill": 0}\'\n'
+          'sleep 1\n',
+        );
+      Process.runSync('chmod', ['+x', gerador.path]);
+      final detector = DetectorConsumoProcesso(
+        ConfiguracaoVisao(
+          ativo: true,
+          python: gerador.path,
+          script: 'ignorado',
+          modelo: 'm',
+          camera: 0,
+          conf: 0.5,
+          frames: 1,
+          minPilulas: 1,
+          esperaNovaTentativa: const Duration(milliseconds: 50),
+        ),
+      );
+      final avisos = <String>[];
+      final leituras = <Leitura>[];
+      final s1 = detector.avisos.listen(avisos.add);
+      final s2 = detector.leituras.listen(leituras.add);
+      detector.iniciar();
+      await _esperar(() => leituras.isNotEmpty, porque: 'a leitura da 2ª tentativa');
+      expect(avisos.any((a) => a.contains('abrindo de novo')), isTrue);
+      expect(leituras.single.pill, 2);
+      await s1.cancel();
+      await s2.cancel();
+      await detector.dispose();
+      dir.deleteSync(recursive: true);
+    });
+
+    test('desiste depois de maxTentativas sem frame', () async {
+      final gerador = _executavel('#!/bin/sh\necho "erro fatal" >&2\nexit 1\n');
+      final detector = DetectorConsumoProcesso(
+        ConfiguracaoVisao(
+          ativo: true,
+          python: gerador.path,
+          script: 'ignorado',
+          modelo: 'm',
+          camera: 0,
+          conf: 0.5,
+          frames: 1,
+          minPilulas: 1,
+          maxTentativas: 2,
+          esperaNovaTentativa: const Duration(milliseconds: 20),
+        ),
+      );
+      final avisos = <String>[];
+      final sub = detector.avisos.listen(avisos.add);
+      detector.iniciar();
+      await _esperar(
+        () => avisos.any((a) => a.contains('não abriu após 2 tentativas')),
+        porque: 'a desistência',
+      );
       await sub.cancel();
       await detector.dispose();
       gerador.parent.deleteSync(recursive: true);

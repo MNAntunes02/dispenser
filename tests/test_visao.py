@@ -5,6 +5,8 @@ dependências pesadas. O contrato aqui é o que a UI Flutter lê
 (`ui/lib/src/visao.dart`).
 """
 
+import json
+
 from detecta_pill import visao
 
 
@@ -77,3 +79,70 @@ def test_linha_ndjson_com_quadro_vazio_omite_frame():
 
     assert "frame" not in json.loads(visao.linha_ndjson({}, ""))
     assert "frame" not in json.loads(visao.linha_ndjson({}, None))
+
+
+def test_linha_ndjson_de_foto_marca_foto():
+    linha = json.loads(visao.linha_ndjson({"pill": 4}, "abc", foto=True))
+    assert linha == {"pill": 4, "no_pill": 0, "frame": "abc", "foto": True}
+    assert "foto" not in json.loads(visao.linha_ndjson({"pill": 4}))
+
+
+def test_comando_de_linha_aceita_so_comandos_conhecidos():
+    assert visao.comando_de_linha('{"cmd": "foto"}') == {"cmd": "foto"}
+    assert visao.comando_de_linha('{"cmd": "formatar"}') is None
+    assert visao.comando_de_linha("lixo") is None
+    assert visao.comando_de_linha("[1]") is None
+
+
+def test_laco_servico_atende_foto_video_e_sai():
+    fila = [{"cmd": "foto"}, {"cmd": "abrir"}, {"cmd": "fechar"}, {"cmd": "sair"}]
+    feitos = []
+
+    def transmitir():
+        feitos.append("video")
+        # o vídeo consome o próximo comando e devolve o que o interrompeu
+        msg = fila.pop(0)
+        return None if msg["cmd"] == "fechar" else msg
+
+    visao.laco_servico(
+        lambda: fila.pop(0),
+        lambda: feitos.append("foto"),
+        transmitir,
+        lambda cmd, erro: feitos.append(f"erro:{cmd}"),
+    )
+    assert feitos == ["foto", "video"]
+    assert fila == []
+
+
+def test_laco_servico_sobrevive_a_falha_de_camera():
+    fila = [{"cmd": "foto"}, {"cmd": "foto"}, {"cmd": "sair"}]
+    tentativas = []
+
+    def foto():
+        tentativas.append(1)
+        if len(tentativas) == 1:
+            raise RuntimeError("Failed to allocate buffers")
+
+    erros = []
+    visao.laco_servico(lambda: fila.pop(0), foto, lambda: None,
+                       lambda cmd, e: erros.append((cmd, str(e))))
+    assert len(tentativas) == 2
+    assert erros == [("foto", "Failed to allocate buffers")]
+
+
+def test_laco_servico_video_interrompido_por_foto():
+    fila = [{"cmd": "abrir"}, {"cmd": "sair"}]
+    feitos = []
+    visao.laco_servico(
+        lambda: fila.pop(0),
+        lambda: feitos.append("foto"),
+        lambda: (feitos.append("video"), {"cmd": "foto"})[1],
+        lambda cmd, e: None,
+    )
+    assert feitos == ["video", "foto"]
+
+
+def test_linha_evento_pronto():
+    assert json.loads(visao.linha_evento("pronto", aquecimento_s=12.5)) == {
+        "e": "pronto", "aquecimento_s": 12.5,
+    }

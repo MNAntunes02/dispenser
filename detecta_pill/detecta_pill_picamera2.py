@@ -1,8 +1,12 @@
 import argparse
 import base64
+import json
 import os
+import queue
 import signal
 import socket
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,7 +18,13 @@ from picamera2 import Picamera2
 from ultralytics import YOLO
 
 from desempenho import EstatisticasInferencia
-from visao import contar_classes, linha_ndjson
+from visao import (
+    comando_de_linha,
+    contar_classes,
+    laco_servico,
+    linha_evento,
+    linha_ndjson,
+)
 
 CORES = {
     "pill": (0, 200, 0),
@@ -62,7 +72,9 @@ def ganhos_awb(texto):
     return vermelho, azul
 
 
-def criar_camera(largura, altura, fps, awb, awb_gains, camera_num=0, tuning=""):
+def criar_camera(
+    largura, altura, fps, awb, awb_gains, camera_num=0, tuning="", foto=False
+):
     # O libcamera carrega o tuning ao criar o CameraManager; global_camera_info()
     # abaixo inicializa esse singleton. Por isso o ambiente precisa estar
     # definido antes, senao o Picamera2(tuning=...) chega tarde demais.
@@ -75,11 +87,19 @@ def criar_camera(largura, altura, fps, awb, awb_gains, camera_num=0, tuning=""):
         raise RuntimeError("Nenhuma camera encontrada pelo libcamera")
 
     camera = Picamera2(camera_num=camera_num, tuning=tuning or None)
-    config = camera.create_video_configuration(
-        main={"size": (largura, altura), "format": "RGB888"},
-        buffer_count=2,
-        controls={"FrameRate": fps},
-    )
+    if foto:
+        # Still em resolução cheia com 1 buffer: menos CMA que o vídeo e a
+        # melhor qualidade do sensor para contar os comprimidos.
+        config = camera.create_still_configuration(
+            main={"size": (largura, altura), "format": "RGB888"},
+            buffer_count=1,
+        )
+    else:
+        config = camera.create_video_configuration(
+            main={"size": (largura, altura), "format": "RGB888"},
+            buffer_count=2,
+            controls={"FrameRate": fps},
+        )
     camera.configure(config)
 
     vermelho, azul = ganhos_awb(awb_gains)
@@ -638,13 +658,119 @@ def executar_camera(args, modelo, nomes, infer_largura, infer_altura):
             print(resumo, flush=True)
 
 
+def _linha_frame(args, frame, deteccoes, nomes, *, foto=False):
+    contagem = contar_classes(
+        deteccoes, lambda classe_id: nome_da_classe(nomes, classe_id)
+    )
+    largura = args.foto_largura if foto else args.preview_largura
+    quadro = quadro_jpeg(frame, deteccoes, nomes, largura) if (
+        foto or args.preview
+    ) else None
+    return linha_ndjson(contagem, quadro, foto=foto)
+
+
+def executar_servico(args, modelo, nomes, infer_largura, infer_altura):
+    """Processo pré-carregado: modelo aquecido, câmera só sob comando.
+
+    A UI sobe este modo no boot. O custo pesado (importar torch/ultralytics e a
+    1ª inferência, que é quando o NCNN realmente carrega) é pago uma vez; abrir
+    a câmera depois leva só o tempo do libcamera.
+    """
+    fila: queue.Queue = queue.Queue()
+
+    def ler_stdin():
+        for linha in sys.stdin:
+            msg = comando_de_linha(linha)
+            if msg is not None:
+                fila.put(msg)
+        fila.put({"cmd": "sair"})  # UI fechou o pipe: encerra junto
+
+    threading.Thread(target=ler_stdin, name="stdin", daemon=True).start()
+
+    inicio = time.perf_counter()
+    vazio = np.zeros((infer_altura, infer_largura, 3), dtype=np.uint8)
+    processar_frame(
+        modelo, nomes, vazio, args.conf, args.imgsz, infer_largura, infer_altura
+    )
+    print(
+        linha_evento("pronto", aquecimento_s=round(time.perf_counter() - inicio, 1)),
+        flush=True,
+    )
+
+    def abrir(foto):
+        return criar_camera(
+            args.largura, args.altura, args.fps_camera, args.awb, args.awbgains,
+            args.camera, args.tuning, foto=foto,
+        )
+
+    def fechar(camera):
+        try:
+            camera.stop()
+        finally:
+            camera.close()
+
+    def tirar_foto():
+        inicio_foto = time.perf_counter()
+        camera = abrir(foto=True)
+        try:
+            # AE/AWB precisam de alguns quadros para convergir antes da foto.
+            time.sleep(args.espera_foto)
+            frame = capturar(camera)
+        finally:
+            fechar(camera)
+        deteccoes, _ = processar_frame(
+            modelo, nomes, frame, args.conf, args.imgsz, infer_largura, infer_altura
+        )
+        print(_linha_frame(args, frame, deteccoes, nomes, foto=True), flush=True)
+        print(
+            f"foto {args.largura}x{args.altura} em "
+            f"{time.perf_counter() - inicio_foto:.1f}s: "
+            f"{resumo_deteccoes(deteccoes, nomes)}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def transmitir():
+        camera = abrir(foto=False)
+        try:
+            while True:
+                try:
+                    msg = fila.get_nowait()
+                except queue.Empty:
+                    msg = None
+                if msg is not None and msg.get("cmd") != "abrir":
+                    return None if msg.get("cmd") == "fechar" else msg
+                frame = capturar(camera)
+                deteccoes, _ = processar_frame(
+                    modelo, nomes, frame, args.conf, args.imgsz,
+                    infer_largura, infer_altura,
+                )
+                print(_linha_frame(args, frame, deteccoes, nomes), flush=True)
+        finally:
+            fechar(camera)
+
+    def ao_erro(cmd, erro):
+        print(f"erro no comando {cmd}: {erro}", file=sys.stderr, flush=True)
+        print(linha_evento("erro", cmd=cmd, motivo=str(erro)), flush=True)
+
+    try:
+        signal.signal(signal.SIGTERM, _interromper)
+    except ValueError:
+        pass
+    try:
+        laco_servico(fila.get, tirar_foto, transmitir, ao_erro)
+    except KeyboardInterrupt:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--modelo", default="best_ncnn_model")
     parser.add_argument("--camera", type=int, default=0, help="número da câmera (libcamera)")
-    # Defaults para o Pi 3B: captura em 720p e inferência em 320x240. Em
-    # 3280x2464 os buffers CMA (RGB888 + RAW) não cabem com folga na Pi 3B de
-    # 1 GB; os argumentos continuam sobrescrevíveis.
+    # Captura no sensor inteiro do IMX219 (3280x2464) e inferência em 320x240.
+    # No Pi 3B (CMA de 256 MB) cabe, mas a 1ª imagem leva ~40 s e cada quadro
+    # ~2 s; a UI espera e reabre a câmera se a alocação falhar. A UI passa
+    # --largura/--altura explicitamente (DISPENSER_VISAO_LARGURA/ALTURA).
     parser.add_argument("--imgsz", type=int, default=320)
     parser.add_argument("--conf", type=float, default=0.5)
     parser.add_argument("--largura", type=int, default=3280)
@@ -712,6 +838,24 @@ def main():
     parser.add_argument("--salvar-intervalo", type=int, default=0)
     parser.add_argument("--max-frames", type=int, default=0)
     parser.add_argument("--imagem", default="")
+    parser.add_argument(
+        "--servico",
+        action="store_true",
+        help="pré-carrega o modelo e espera comandos JSON no stdin "
+        "(abrir/foto/fechar/sair) — modo usado pela UI",
+    )
+    parser.add_argument(
+        "--foto-largura",
+        type=int,
+        default=1280,
+        help="largura do JPEG anotado da foto do cadastro (mostrado na UI)",
+    )
+    parser.add_argument(
+        "--espera-foto",
+        type=float,
+        default=1.0,
+        help="segundos com a câmera ligada antes da foto (AE/AWB)",
+    )
     args = parser.parse_args()
 
     torch.set_num_threads(max(1, args.threads))
@@ -719,7 +863,9 @@ def main():
     modelo, nomes = carregar_modelo(args.modelo)
     print("classes:", nomes)
 
-    if args.imagem:
+    if args.servico:
+        executar_servico(args, modelo, nomes, infer_largura, infer_altura)
+    elif args.imagem:
         executar_imagem(args, modelo, nomes, infer_largura, infer_altura)
     else:
         executar_camera(args, modelo, nomes, infer_largura, infer_altura)
