@@ -58,6 +58,10 @@ class Config:
     #: Fase 7: retenção da trilha local (log_eventos). A fila `outbox` nunca é
     #: purgada: é o que garante não perder evento na falta de rede.
     retencao_log_dias: int = 90
+    #: Placa sem sensor de slot (ESP32 atual): tempo dado ao usuário para pôr
+    #: a cartela de volta no slot; passado esse tempo com a gaveta fechada, a
+    #: devolução é considerada feita.
+    tempo_colocacao_s: int = 60
 
     @classmethod
     def de_env(cls) -> "Config":
@@ -77,4 +81,5 @@ class Config:
             ),
             janela_atraso_s=_int("DISPENSER_JANELA_ATRASO_S", 900),
             retencao_log_dias=_int("DISPENSER_RETENCAO_LOG_DIAS", 90),
+            tempo_colocacao_s=_int("DISPENSER_TEMPO_COLOCACAO_S", 60),
         )

@@ -96,11 +96,18 @@ def processar(
                 Acao("tela", {"chave": "abra_gaveta"}),
             ], tent
         if evento == "gaveta_aberta":
-            return Fase.AGUARDANDO, [
-                Acao("led", {"slot": -1, "estado": "pisca"}),
+            # Só o LED do slot da próxima dose pisca: o circuito (mux) acende
+            # um LED por vez, então "piscar todos" nunca é pedido.
+            acoes = []
+            if ctx.slot is not None:
+                acoes.append(Acao("led", {"slot": ctx.slot, "estado": "pisca"}))
+            acoes += [
                 Acao("tela", {"chave": "gaveta_fora_de_horario"}),
                 Acao("registrar", {"tipo": "gaveta_fora_de_horario"}),
-            ], tent
+            ]
+            return Fase.AGUARDANDO, acoes, tent
+        if evento == "gaveta_fechada" and ctx.slot is not None:
+            return Fase.AGUARDANDO, [Acao("apagar_led", {"slot": ctx.slot})], tent
         return fase, [], tent
 
     if fase == Fase.ALARME:

@@ -48,6 +48,11 @@ class ItemEstoque:
         }
 
 
+def _normalizar(texto: object) -> str:
+    """Nome/dosagem comparável: sem caixa e com espaços colapsados."""
+    return " ".join(str(texto or "").split()).casefold()
+
+
 def validar_quantidade(quantidade: object) -> int:
     """Converte e valida a contagem de comprimidos (1..999)."""
     try:
@@ -85,6 +90,27 @@ class ServicoEstoque:
     def mensagem(self) -> list[dict]:
         """Retrato do estoque para a UI."""
         return [item.para_mensagem() for item in self.itens()]
+
+    def slot_do_medicamento(self, medicamento: str, dosagem: str = "") -> int | None:
+        """Slot com comprimidos do medicamento da dose, ou `None`.
+
+        A agenda não traz slot: o vínculo medicamento -> slot é o estoque
+        (registrado pelo app/painel). Compara nome sem diferenciar
+        maiúsculas/espaços; com mais de um slot, prefere a mesma dosagem e,
+        depois, o de menor número.
+        """
+        nome = _normalizar(medicamento)
+        if not nome:
+            return None
+        candidatos = [
+            item for item in self.itens()
+            if not item.vazio and _normalizar(item.medicamento) == nome
+        ]
+        if not candidatos:
+            return None
+        dose = _normalizar(dosagem)
+        mesma_dosagem = [i for i in candidatos if dose and _normalizar(i.dosagem) == dose]
+        return min(i.slot for i in (mesma_dosagem or candidatos))
 
     def slot_vazio_maior(self) -> int | None:
         """Maior slot sem comprimidos; `None` quando os 12 estão ocupados."""

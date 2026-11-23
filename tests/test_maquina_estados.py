@@ -156,8 +156,32 @@ def test_gaveta_aberta_fora_de_horario_permanece_aguardando():
     assert fase == Fase.AGUARDANDO
     assert tent == 0
     assert _acao(acoes, "registrar").dados == {"tipo": "gaveta_fora_de_horario"}
-    assert _acao(acoes, "led").dados == {"slot": -1, "estado": "pisca"}
+    # Sem slot conhecido nenhum LED pisca: "todos" nunca é pedido (o mux só
+    # acende um LED por vez).
+    assert not _tem_acao(acoes, "led")
     assert not _tem_acao(acoes, "buzzer")
+
+
+def test_gaveta_fora_de_horario_pisca_so_o_slot_da_proxima_dose():
+    cfg = Config()
+    fase, acoes, _ = processar(Fase.AGUARDANDO, _ctx(slot=4), cfg, "gaveta_aberta")
+    assert fase == Fase.AGUARDANDO
+    assert _acao(acoes, "led").dados == {"slot": 4, "estado": "pisca"}
+
+    fase, acoes, _ = processar(fase, _ctx(slot=4), cfg, "gaveta_fechada")
+    assert fase == Fase.AGUARDANDO
+    assert _acao(acoes, "apagar_led").dados == {"slot": 4}
+
+
+def test_nenhuma_acao_pede_led_para_todos():
+    cfg = Config()
+    for fase in Fase:
+        for evento in ("horario_chegou", "gaveta_aberta", "gaveta_fechada",
+                       "liberar_proximo", "timeout_retorno", "retorno_ok"):
+            _, acoes, _ = processar(fase, _ctx(slot=3), cfg, evento)
+            for a in acoes:
+                if a.tipo == "led":
+                    assert a.dados["slot"] == 3, (fase, evento, a)
 
 
 def test_falha_de_sensor_vai_a_falha_sem_assumir_tomada():

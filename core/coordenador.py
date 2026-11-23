@@ -912,6 +912,8 @@ class Coordenador:
             return False
         if self._gaveta:  # gaveta precisa estar fechada
             return False
+        if not self._ponte.tem_sensor_slot:
+            return self._prazo_colocacao_passou(ativa)
         slot = (
             ativa["slot_retorno"]
             if ativa["slot_retorno"] is not None
@@ -920,6 +922,22 @@ class Coordenador:
         if slot is not None:
             return self._slots.get(slot, False)
         return any(self._slots.values())
+
+    def _prazo_colocacao_passou(self, ativa: dict) -> bool:
+        """Placa sem sensor de slot: devolução feita após o tempo de colocação.
+
+        Em AGUARDANDO_RETORNO conta a partir da liberação (entrada na fase).
+        Em RETORNO_PENDENTE o tempo já passou (`timeout_retorno_s` é maior):
+        basta a gaveta fechar.
+        """
+        if ativa["estado"] == Fase.RETORNO_PENDENTE.value:
+            return True
+        try:
+            desde = datetime.fromisoformat(ativa["atualizado_em"])
+        except (TypeError, ValueError):
+            return False
+        decorrido = (self._relogio() - desde).total_seconds()
+        return decorrido >= self._config.tempo_colocacao_s
 
     def _avaliar_retorno(self) -> None:
         if self._retorno_ok(self._ativa):
@@ -960,7 +978,27 @@ class Coordenador:
 
     # --- máquina de estados e ações ----------------------------------------
 
+    def _resolver_slot(self, occ: dict) -> dict:
+        """Grava na ocorrência o slot do medicamento, buscado no estoque.
+
+        A agenda (app) não traz slot; sem ele o LED não sabe qual acender. Só
+        resolve antes do alarme (AGUARDANDO): depois disso o slot fica fixo
+        para a baixa de estoque e o LED de devolução baterem.
+        """
+        if occ.get("slot") is not None or occ.get("estado") != Fase.AGUARDANDO.value:
+            return occ
+        slot = self._estoque.slot_do_medicamento(
+            occ.get("medicamento_nome") or "", occ.get("dosagem") or ""
+        )
+        if slot is None:
+            self._db.registrar_log("slot_nao_encontrado_no_estoque", occ["id"])
+            return occ
+        self._db.atualizar_ocorrencia(occ["id"], slot=slot)
+        self._db.registrar_log("slot_resolvido", occ["id"], str(slot))
+        return self._db.obter_ocorrencia(occ["id"]) or occ
+
     def _emitir_para(self, occ: dict, evento: str, dados: dict | None = None) -> None:
+        occ = self._resolver_slot(occ)
         occ_id = occ["id"]
         ctx = Contexto(
             nome=occ["medicamento_nome"],
@@ -1002,7 +1040,12 @@ class Coordenador:
             self._ponte.buzzer("off")
         elif acao.tipo == "led":
             slot = dados.get("slot")
-            self._ponte.acender_led(-1 if slot is None else int(slot), dados.get("estado", "on"))
+            if slot is None or int(slot) < 0:
+                # Sem slot conhecido não se acende nada: o mux só suporta um
+                # LED por vez, então "todos" não é uma alternativa.
+                self._db.registrar_log("led_sem_slot", occ_id)
+            else:
+                self._ponte.acender_led(int(slot), dados.get("estado", "on"))
         elif acao.tipo == "apagar_led":
             slot = dados.get("slot")
             self._ponte.acender_led(-1 if slot is None else int(slot), "off")

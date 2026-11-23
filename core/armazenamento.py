@@ -279,6 +279,7 @@ class Database:
         tentativas: int | None = None,
         notificado: int | None = None,
         slot_retorno: int | None = None,
+        slot: int | None = None,
     ) -> None:
         campos: list[str] = ["atualizado_em = ?"]
         valores: list[object] = [self._agora()]
@@ -294,6 +295,9 @@ class Database:
         if slot_retorno is not None:
             campos.append("slot_retorno = ?")
             valores.append(slot_retorno)
+        if slot is not None:
+            campos.append("slot = ?")
+            valores.append(slot)
         valores.append(ocorrencia_id)
         self.conexao.execute(
             f"UPDATE ocorrencias SET {', '.join(campos)} WHERE id = ?", valores

@@ -293,3 +293,92 @@ def _concluir_ate_tomada(coord, ponte, pub):
         coord.tick()
     coord.entrada_ui(comando_liberar_proximo())
     coord.tick()
+
+
+class PonteSemSensorSlot(PonteSimulada):
+    """Placa ESP32 atual: gaveta e LEDs, sem sensor de slot."""
+
+    def __init__(self):
+        super().__init__()
+        self.leds: list[tuple[int, str]] = []
+
+    @property
+    def tem_sensor_slot(self):
+        return False
+
+    def acender_led(self, slot, estado):
+        self.leds.append((slot, estado))
+
+
+def _montar_uart(tmp_path, tempo_colocacao_s=60):
+    from core.estoque import ServicoEstoque
+
+    fake = RelogioFake(DIA)
+    db = Database(tmp_path / "s.db", relogio=fake.agora)
+    db.conectar()
+    db.criar_schema()
+    ServicoEstoque(db).registrar(7, 10, "medicamento 0", "10mg")
+    pub = PublicadorLog()
+    ponte = PonteSemSensorSlot()
+    coord = Coordenador(
+        Config(tempo_colocacao_s=tempo_colocacao_s),
+        db,
+        AgendaMemo(_meds(["08:00"])),
+        ponte,
+        publicador_ui=pub,
+        relogio=fake.agora,
+    )
+    coord.conectar()
+    return coord, db, pub, ponte, fake
+
+
+def test_sem_sensor_de_slot_led_do_estoque_e_devolucao_por_tempo(tmp_path):
+    coord, db, pub, ponte, relogio = _montar_uart(tmp_path)
+    coord.tick()
+    assert "abra_gaveta" in _chaves(pub)
+    # O slot vem do estoque (nome igual, sem diferenciar maiúsculas).
+    assert ponte.leds[-1] == (7, "on")
+    assert db.ocorrencia_ativa()["slot"] == 7
+
+    ponte.simular({"e": "gaveta_aberta"})
+    coord.tick()
+    coord.entrada_ui(comando_liberar_proximo())
+    coord.tick()
+    assert "devolva_slot" in _chaves(pub)
+    assert ponte.leds[-1] == (7, "on")
+
+    ponte.simular({"e": "gaveta_fechada"})
+    relogio.avancar(seconds=30)
+    coord.tick()
+    assert "tudo_certo" not in _chaves(pub)  # ainda dentro do 1 minuto
+
+    relogio.avancar(seconds=30)
+    coord.tick()
+    assert "tudo_certo" in _chaves(pub)
+    assert ponte.leds[-1] == (7, "off")
+    assert db.obter_ocorrencia(f"med0|{DIA.date().isoformat()}|08:00")["estado"] == "CONCLUIDA"
+
+
+def test_sem_sensor_de_slot_espera_gaveta_fechar(tmp_path):
+    coord, db, pub, ponte, relogio = _montar_uart(tmp_path)
+    coord.tick()
+    ponte.simular({"e": "gaveta_aberta"})
+    coord.tick()
+    coord.entrada_ui(comando_liberar_proximo())
+    coord.tick()
+    relogio.avancar(seconds=90)
+    coord.tick()
+    assert "tudo_certo" not in _chaves(pub)  # gaveta ainda aberta
+    ponte.simular({"e": "gaveta_fechada"})
+    coord.tick()
+    assert "tudo_certo" in _chaves(pub)
+
+
+def test_medicamento_fora_do_estoque_nao_acende_led(tmp_path):
+    coord, db, pub, ponte, relogio = _montar_uart(tmp_path)
+    from core.estoque import ServicoEstoque
+
+    ServicoEstoque(db).limpar(7)
+    coord.tick()
+    assert "abra_gaveta" in _chaves(pub)
+    assert ponte.leds == []
