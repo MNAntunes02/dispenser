@@ -270,6 +270,25 @@ systemd() {
   fi
 }
 
+wifi_principal() {
+  # Com NetworkManager, volta sozinho para a rede principal quando ela
+  # reaparece (o NM fica na reserva até ela cair). A rede principal e o sinal
+  # mínimo ficam no ExecStart= da unit.
+  if ! command -v nmcli >/dev/null; then
+    aviso "nmcli ausente: dispenser-wifi-principal não instalado"
+    return
+  fi
+  passo "instala o dispenser-wifi-principal (timer a cada 2 min)"
+  executar install -m 0755 -o root -g root "$RAIZ/deploy/dispenser-wifi-principal.sh" \
+    /usr/local/sbin/dispenser-wifi-principal
+  for u in dispenser-wifi-principal.service dispenser-wifi-principal.timer; do
+    executar install -m 0644 -o root -g root \
+      "$RAIZ/deploy/systemd/${u}" "/etc/systemd/system/${u}"
+  done
+  executar systemctl daemon-reload
+  executar systemctl enable --now dispenser-wifi-principal.timer
+}
+
 verificar() {
   passo "verifica o resultado"
   systemctl is-enabled dispenser-core.service
@@ -323,6 +342,7 @@ FIM
   configuracao
   udev
   systemd
+  wifi_principal
   verificar
 
   cat <<FIM

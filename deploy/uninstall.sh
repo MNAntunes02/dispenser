@@ -57,8 +57,12 @@ servicos() {
     passo "desabilita ${u}.service"
     executar systemctl disable --now "$u.service" || true
   done
+  passo "desabilita dispenser-wifi-principal.timer"
+  executar systemctl disable --now dispenser-wifi-principal.timer || true
   passo "remove as units e o drop-in do journald"
   executar rm -f /etc/systemd/system/dispenser-{core,ui,provision}.service
+  executar rm -f /etc/systemd/system/dispenser-wifi-principal.{service,timer}
+  executar rm -f /usr/local/sbin/dispenser-wifi-principal
   executar rm -f /etc/systemd/journald.conf.d/10-dispenser.conf
   executar systemctl daemon-reload
   executar systemctl restart systemd-journald

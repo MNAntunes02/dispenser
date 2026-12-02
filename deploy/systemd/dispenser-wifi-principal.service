@@ -1,0 +1,15 @@
+# dispenser-wifi-principal.service — volta para a rede Wi-Fi principal.
+#
+# Disparada pelo dispenser-wifi-principal.timer. Se a Pi estiver na rede
+# reserva e a principal estiver ao alcance, troca para a principal (ver
+# deploy/dispenser-wifi-principal.sh). Fora isso, não faz nada.
+
+[Unit]
+Description=Dispensador de medicamentos - volta para a rede Wi-Fi principal
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dispenser-wifi-principal Alisson 40
+TimeoutStartSec=120
